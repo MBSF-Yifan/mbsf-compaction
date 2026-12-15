@@ -30,10 +30,14 @@
     "@deepseek-ai/dsh-settings": ">=0.1.0-rc.5",
     "@deepseek-ai/dsh-session-persistence": ">=0.1.0-rc.5",
     "@deepseek-ai/dsh-session-format-catalog": ">=0.1.0-rc.5",
+    "@deepseek-ai/dsh-session-store": ">=0.3.0-rc.2",
     "@deepseek-ai/schemastery": ">=3.18.1"
   },
+  "engines": {
+    "dsh": "^0.3.0-rc.2"
+  },
   "dependencies": {},
-  "version": "0.0.23",
+  "version": "0.0.24",
   "exports": {
     ".": {
       "types": "./lib/types/index.d.ts",
