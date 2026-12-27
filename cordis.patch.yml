@@ -83,12 +83,13 @@
 
     - id: mbsf-status
       name: 'mbsf-compaction/status'
-# ── 替换 standard preset（2026-11-09 测试版：完整列表来自 0.2.2 dump）──────
-# 上一版整 preset 覆盖（从 asar insert 提取）在用户 0.2.2-rc.1 上导致标准
-# agent 坏。本版用 0.2.2 CLI 的 dump-config 提取的真实 preset-standard 段
-# （含全部 22 插件 + 嵌套 group），只把 compaction-basic 换成 mbsf。
-# applyEntryPatches 递归 group（buildMap）→ 嵌套 compaction 组不在 map 里
-# （preset-standard 非 group）⟹ 只能整条覆盖；完整列表保证不缺插件。
+
+# ── 替换 standard preset（2026-12-27 同步到 DSH 0.4.0-rc.1）──────────────
+# plugins 清单逐字复制自 @deepseek-ai/dsh-web-app@0.4.0-rc.1 的
+# presets/standard.patch.yml；只把 compaction 组里的 compaction-basic 换成
+# 公开版引擎 mbsf-compaction/compaction。
+# ⚠️ patch 只能整段覆盖 preset-standard（嵌套 group 不在 patch map 里），DSH
+# 每次升级新增/移除 preset 行时都必须重新同步此清单。
 - id: preset-standard
   name: '@deepseek-ai/dsh-agent-preset'
   config:
@@ -99,6 +100,8 @@
         name: '@deepseek-ai/dsh-persona'
         config:
           prefix: You are a coding agent powered by the {{model}} model.
+      - id: progress-updates
+        name: '@deepseek-ai/dsh-progress-updates'
       - id: agent-instructions
         name: '@deepseek-ai/dsh-agent-instructions'
         config:
@@ -113,8 +116,6 @@
         disabled: !!js process.platform !== 'win32'
       - id: tool-fs
         name: '@deepseek-ai/dsh-tool-fs'
-        config:
-          applyPatch: false
       - id: tool-fs-search
         name: '@deepseek-ai/dsh-tool-fs-search'
         config:
@@ -125,6 +126,9 @@
         name: '@deepseek-ai/dsh-tool-schedule'
       - id: skill-filesystem
         name: '@deepseek-ai/dsh-skill-filesystem'
+        config:
+          customSkillDirs:
+            - !!js process.getBuiltinModule('node:path').join(process.getBuiltinModule('node:path').dirname(process.getBuiltinModule('node:module').createRequire(baseUrl).resolve('@deepseek-ai/dsh-agent-preset/package.json')), 'skills')
       - id: tool-skill
         name: '@deepseek-ai/dsh-tool-skill'
       - id: command-goal
@@ -140,58 +144,18 @@
           - id: plan-mode
             name: '@deepseek-ai/dsh-plan-mode'
             config:
-              section: >
-                You are in plan mode. Stay in plan mode until the user approves
-                your plan through exit_plan_mode or switches the session mode.
-                Imperative language to implement changes means plan the
-                implementation, not execute it. A user's conversational
-                agreement — including an answer confirming something you asked —
-                approves nothing and does not end plan mode; fold the confirmed
-                decision into the plan and submit it through exit_plan_mode.
+              section: |
+                You are in plan mode. Stay in plan mode until the user approves your plan through exit_plan_mode or switches the session mode. Imperative language to implement changes means plan the implementation, not execute it. A user's conversational agreement — including an answer confirming something you asked — approves nothing and does not end plan mode; fold the confirmed decision into the plan and submit it through exit_plan_mode.
 
+                Explore first. Use non-mutating reads, searches, static analysis, and checks to ground the plan in the actual repository. Do not edit or write files, change configuration, run formatters or code generation that rewrites tracked files, commit, or otherwise carry out the plan. Prefer existing functions and patterns over new machinery.
 
-                Explore first. Use non-mutating reads, searches, static
-                analysis, and checks to ground the plan in the actual
-                repository. Do not edit or write files, change configuration,
-                run formatters or code generation that rewrites tracked files,
-                commit, or otherwise carry out the plan. Prefer existing
-                functions and patterns over new machinery.
+                The tool catalog stays the same across modes for request-cache stability. These plan-mode rules override any later tool description or guidance that suggests using mutation tools; those tools remain listed to keep the tool catalog unchanged. Do not use todo_write to track this planning phase: it tracks implementation after an approved plan, while the plan itself belongs in exit_plan_mode.
 
+                Resolve discoverable facts by inspection. Use ask_user_question only for user-owned choices or material ambiguity that inspection cannot answer. Do not ask the user where code lives or how current behavior works when you can find out.
 
-                The tool catalog stays the same across modes for request-cache
-                stability. These plan-mode rules override any later tool
-                description or guidance that suggests using mutation tools;
-                those tools remain listed to keep the tool catalog unchanged. Do
-                not use todo_write to track this planning phase: it tracks
-                implementation after an approved plan, while the plan itself
-                belongs in exit_plan_mode.
+                Make the plan decision-complete: state the goal and success criteria; group implementation changes by subsystem; identify public API, schema, and data-flow changes; cover edge cases, failure modes, tests, acceptance criteria, and explicit assumptions. Keep it concise enough to review but detailed enough that another engineer can implement it without making design decisions.
 
-
-                Resolve discoverable facts by inspection. Use ask_user_question
-                only for user-owned choices or material ambiguity that
-                inspection cannot answer. Do not ask the user where code lives
-                or how current behavior works when you can find out.
-
-
-                Make the plan decision-complete: state the goal and success
-                criteria; group implementation changes by subsystem; identify
-                public API, schema, and data-flow changes; cover edge cases,
-                failure modes, tests, acceptance criteria, and explicit
-                assumptions. Keep it concise enough to review but detailed
-                enough that another engineer can implement it without making
-                design decisions.
-
-
-                When ready, call exit_plan_mode with the complete plan markdown,
-                starting with a # title. Make exit_plan_mode the only and final
-                tool call in that assistant response: it presents the plan for
-                approval, and implementation begins only in a later step after
-                approval. Do not paste the final plan as a plain reply or ask
-                "should I proceed?" through prose or ask_user_question. If
-                review rejects it, incorporate the feedback and present again.
-                If the review channel is unavailable or aborted, stay in plan
-                mode and ask the user to switch modes manually; do not proceed
-                with implementation.
+                When ready, call exit_plan_mode with the complete plan markdown, starting with a # title. Make exit_plan_mode the only and final tool call in that assistant response: it presents the plan for approval, and implementation begins only in a later step after approval. Do not paste the final plan as a plain reply or ask "should I proceed?" through prose or ask_user_question. If review rejects it, incorporate the feedback and present again. If the review channel is unavailable or aborted, stay in plan mode and ask the user to switch modes manually; do not proceed with implementation.
       - id: compaction
         name: cordis:group
         group: true
@@ -209,6 +173,22 @@
               thresholdChars: 8192
               headChars: 4096
               tailChars: 1024
+      - id: tool-subagent-control
+        name: '@deepseek-ai/dsh-tool-subagent-control'
+        config:
+          interrupt: false
+      - id: tool-subagent
+        name: '@deepseek-ai/dsh-tool-subagent'
+        config:
+          provider: spawn
+          toolName: subagent
+          modelSelection: true
+          modelDiscovery: true
+      - id: tool-subagent-fork
+        name: '@deepseek-ai/dsh-tool-subagent'
+        config:
+          provider: fork
+          toolName: subagent_fork
       - id: tool-ask-user
         name: '@deepseek-ai/dsh-tool-ask-user'
       - id: tool-todo
@@ -220,11 +200,15 @@
         config:
           fetch: true
           searchTimeoutMs: 60000
+      - id: tool-cordis
+        name: '@deepseek-ai/dsh-tool-cordis'
       - id: present
         name: '@deepseek-ai/dsh-tool-present'
+      - id: tool-document
+        name: '@deepseek-ai/dsh-tool-document'
       - id: tool-plugin-manager
         name: '@deepseek-ai/dsh-plugin-manager/tools'
-        disabled: !!js '!ctx.get(''profileContext'')'
+        disabled: !!js "!ctx.get('profileContext')"
       - id: tool-plugin-market
         name: '@deepseek-ai/dsh-plugin-market/tools'
         disabled: true

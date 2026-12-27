@@ -13,8 +13,9 @@
 
 - **Node.js ≥ 22**（ESM，构建目标 es2024）
 - **平台**：macOS / Linux / Windows 均可（路径统一用 `~/.dsh`、`~/.mbsf`，无平台特定依赖）
-- **宿主**：**DeepSeek Harness（DSH）0.3.x**（当前验证 0.3.0-rc.2）——本包是 DSH 插件，装进 DSH 后接管会话压缩（0.2.x 用户请留在 0.0.23）
+- **宿主**：**DeepSeek Harness（DSH）0.4.x**（当前验证 0.4.0-rc.1）——本包是 DSH 插件，装进 DSH 后接管会话压缩
 - **宿主形态**：DSH **桌面版（Desktop app）**——本插件仅适配 app 版；**web 版（`dsh web` 浏览器模式）不适配，请勿在 web 版安装使用**
+- **版本对应**：`mbsf-compaction@0.2.0` → DSH 0.4.x（当前验证 `0.4.0-rc.1`）；`0.0.24` → DSH 0.3.x；`0.0.23` → DSH 0.2.x
 
 ## 安装
 
@@ -91,8 +92,9 @@ Local context compaction. Strips redundancy, no model, sub-100ms.
 
 - **Node.js ≥ 22** (ESM, build target es2024)
 - **Platform**: macOS / Linux / Windows all work (paths use `~/.dsh` and `~/.mbsf`; no platform-specific deps)
-- **Host**: **DeepSeek Harness (DSH) 0.3.x** (verified on 0.3.0-rc.2) — a DSH plugin that takes over session compaction (0.2.x users stay on 0.0.23)
+- **Host**: **DeepSeek Harness (DSH) 0.4.x** (verified on 0.4.0-rc.1) — a DSH plugin that takes over session compaction
 - **Host form**: DSH **Desktop app only** — this plugin is not supported on the **web** version (`dsh web` browser mode); do not install it there
+- **Compatibility**: `mbsf-compaction@0.2.0` → DSH 0.4.x (verified `0.4.0-rc.1`); `0.0.24` → DSH 0.3.x; `0.0.23` → DSH 0.2.x
 
 ### Install
 

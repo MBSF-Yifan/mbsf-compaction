@@ -19,7 +19,7 @@ import { type CompactionResult, type CompactionTrigger } from '@deepseek-ai/dsh-
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { Context } from '@deepseek-ai/cordis';
 import { type ContentBlock } from '@deepseek-ai/dsh-llm';
-import { type StructuralGateOptions, latencyStats, mbsfStats, lastSummarizeStats, foldHistory, type FoldHistoryEntry, INJECT_PREFIX, isInjectSource } from '@mbsf/core';
+import { mbsfSummarize, type StructuralGateOptions, latencyStats, mbsfStats, lastSummarizeStats, foldHistory, type FoldHistoryEntry, INJECT_PREFIX, isInjectSource } from '@mbsf/core';
 import { getRuntimeConfig, setRuntimeConfig, loadRuntimeConfig, type MbsfRuntimeConfig, resolveDshHeapMaxMb, normalizeDshHeapMb, withDshHeapFlags, ensureHeapSnapshotDir, heapSnapshotDir, DSH_HEAP_DEFAULT_MB, DSH_HEAP_MIN_MB, DSH_HEAP_RESERVE_MB, AUTO_RECLAIM_PCT_MIN, AUTO_RECLAIM_PCT_MAX, AUTO_RECLAIM_PCT_DEFAULT, COMPACT_TAIL_MESSAGES_MIN, COMPACT_TAIL_MESSAGES_MAX, clampTailMessages } from './runtime-config.ts';
 import { maybeScheduleRestart, readResetRequest, clearResetRequest, resetRequestPath, resetRunnerPath, SESSION_RESET_MIN_TURNS, type ResetRequest } from './session-reset.ts';
 import { idleSnapshot, isIdle } from './idle-signal.ts';
@@ -197,7 +197,13 @@ export declare class MbsfCompactionEngine extends BasicCompactionEngine {
      *    重复压缩由 compactIfNeeded 内部守卫拦截（surface 无新冗余 → null）；
      *  - 并发安全：compactRegion 自带 busy 锁，与下一回合 pre-step 的守卫
      *    force 压缩互斥（busy 锁挡）；
-     *  - 失败静默：fire-and-forget + try/catch（压缩是增强，不阻断生命周期）。
+     *  - 失败静默：返回的 Promise 已内建 catch（压缩是增强，不阻断生命周期）；
+     *    外层 try/catch 包裹同步段。宿主等待尝试结束，但不会因压缩失败中断。
+     *  - 2026-12-16 E.2620（#41-C live 回归）：原 fire-and-forget（void）在预演
+     *    改异步后使 handler 先返回 → turn/end 在让出期间写入 → compactRegion
+     *    必抛 `no open turn — automatic compaction events must be enclosed in a
+     *    turn`。异步预演下不能丢弃 Promise，handler 返回压缩 Promise 供宿主
+     *    `await dispatch.serial(...)` 等待，turn/end 仍由 finally 在压缩提交后写入。
      */
     private _registerTurnBoundaryClosure;
     /**
@@ -246,4 +252,94 @@ export declare class MbsfCompactionEngine extends BasicCompactionEngine {
 /** 清派生缓存（2026-11-09 公开版「立即省内存」）：清掉可重算的 Map。
  *  清后下次预检/锚定重新计算（多花几 ms），内存立刻下降；不删任何持久数据。 */
 export declare function clearDerivedCaches(): Record<string, number>;
+/** shrink 校验预演——把「做了再后悔」改成「认清了再做」（2026-11-03）。
+ *
+ *  ## 为什么删 MIN_SHADOW_CHARS 换成这个
+ *
+ *  `MIN_SHADOW_CHARS` 原注释自己承认「口径错位」：官方 shrink 校验
+ *  （`compaction-basic/src/region.ts:401-406`）比的是 **token**
+ *  （`estimateMessage(帧+摘要) >= Σ node.tokens` 即抛错），而它算的是
+ *  **字符**不等式。**字符域反推得不到 token 域阈值**——它是个歪打正着的
+ *  保守下限，不是判据。
+ *
+ *  更根本的问题：原架构是「先压，压完被 shrink 校验打回」。此时
+ *  `summarize()` 已经跑完，**副作用已经落地**（归档 append、omega 更新、
+ *  索引 flush），然后整次压缩被丢弃。**做了再后悔。**
+ *
+ *  本函数把判定挪到它本该在的位置：**认清了再做**。
+ *
+ *  ## 为什么能做到「精确」而非估算
+ *
+ *  shrink 校验的两边与这里的预演**完全同源**：
+ *    · 被压区间 = `Σ measure().nodes[i].tokens`（`region.js:560` 的
+ *      `shadowedRouteTokenCount`）—— 这是 **route 价**，**不是**
+ *      `heuristicTokens`。⚠️ 二者在多模态下**不相等**：
+ *      `route-pricing.ts:47-70` 对含图片/文件的节点先扣结构价、再加路由
+ *      视觉价/文件投影价；**仅在「无图片且无文件」时**才回落
+ *      `tokens = heuristicTokens`（`route-pricing.ts:44-52`）。
+ *      ⟹ 本处**必须**取 `node.tokens`（route 价）才与 shrink 同侧；
+ *      取 `heuristicTokens` 在多模态会话下会低估被压区间。
+ *      （另注：`region.js:559` 的 `shadowedTokenCount` 用的是
+ *      `heuristicTokens`——它只进日志/返回值，**不参与 shrink 判定**，
+ *      自校准不可拿它当参照。）
+ *    · 摘要帧   = `estimateMessage(frameSummary([...]))`（`region.js:571`）。
+ *      **帧侧不需要 route 价，因为它恒为 text-only**：
+ *      `summarizer.ts:117` 做 text-only summary projection，
+ *      `region.ts:397-400` 官方注释明说「The checkpoint is text-only, so
+ *      its fixed-heuristic price IS its route price」⟹ 帧侧
+ *      heuristic 价 = route 价，本处用 `estimateMessage` 即正确。
+ *      ⚠️ 注意这个前提的**真实边界**：不是「会话里没有图片/文件」，
+ *      而是「**checkpoint 帧本身永远 text-only**」——即使会话全是图片，
+ *      帧仍是纯文本。若某天官方让摘要带非文本块，此处即失准。
+ *  两边同一个 `ctx.tokenMeter` ⟹ 预演通过则 shrink 必通过。
+ *  **唯一前提**：预演用的摘要正文与真实 `summarize()` 产出相同——
+ *  故本函数把 `summary` 一并返回，真实路径复用，不重算。
+ *
+ *  ## 副作用说明（为什么可以直接跑 mbsfSummarize）
+ *
+ *  `mbsfSummarize` 的副作用全部**幂等且无破坏性**：
+ *    · `archiveShadowedFrame` —— 只 `append`（去重靠 `_archiveSeen`），不删原文；
+ *    · `updateSessionOmega`   —— 覆盖式更新会话态；
+ *    · `flushMemoryIndex`     —— 幂等落盘。
+ *  预演被拦下时摘要丢弃，这些副作用留下的是**等价于「多归档一次」**的结果
+ *  （append-only，无信息损失）。代价 = 一次纯计算，已有 `elapsedMs` 可测。
+ *
+ * @param messages - 被压区间消息（已含前序 checkpoint）。
+ * @param sessionKey - 会话键（`normalizeSessionKey` 结果）。
+ * @param previousSummary - 前序摘要（压缩进帧头）。
+ * @param spanTokens - 被压区间 route token 数（调用方从 `measure().nodes` 取）。
+ * @param agent - 会话所有者（归档归属用）。
+ * @param meter - token 计量（与官方 shrink 同一个 `ctx.tokenMeter`）。
+ * @returns 预演结果；调用方按 `framedTokens < spanTokens` 判定。
+ */
+interface SummarizeWithYieldOpts {
+    sessionKey: string;
+    previousSummary?: string;
+    agent?: string;
+    tailMessages?: number;
+    signal?: AbortSignal | undefined;
+}
+/**
+ * #41-C（2026-12-16 E.2618）：**预演与真实 summarize 共用的分段生成**。
+ * 按两类结构触发分片并批间 `await setImmediate` 让出事件循环：
+ *   ① 消息数 > 1500（保留 E.2588 形态：500 条/批）；
+ *   ② shadowChars > MAX_BODY_CHARS（20k；少量大消息长尾——按**整条消息边界**
+ *      累积到 ≤ 20k 字符一批；单个超长消息自成一袋，仍不切碎消息）。
+ * 每批 previousSummary 链式（前批摘要 = 后批前序）；本函数无新判定——同一
+ * mbsfSummarize 同一参数，只改变**计算分段与让出时机**；批间结果与单段结果
+ * 不承诺逐字相等（分段是执行形态，不是新判据）。
+ * **每片各自受同一外部容量上界约束**（每片 `bodyBudget(chunkShadow)`）。
+ * 诚实边界：分片输出逐片有界、**总长不保证小于单段输出**——若原文本身不可压，
+ * 由预演 shrink 检查拒压（不截断凑通过）。
+ * 预演与真实路径同用本函数 ⟹ 「预演摘要 = 真实摘要」仍成立（cached 同源）。
+ * **诚实边界**：这是协作式让出，不是并行/后台线程——单片 mbsfSummarize 仍
+ * 同步占用主线程；单条超长消息不切碎 ⟹ 它自成一袋时该袋内没有让出点。
+ * 取消只在入口与片间（让出点）生效，不能打断正在同步执行的一片。
+ */
+declare function summarizeWithYield(messages: unknown[], opts: SummarizeWithYieldOpts): Promise<{
+    text: string;
+    summarized: ReturnType<typeof mbsfSummarize>;
+}>;
 export default MbsfCompactionEngine;
+export { summarizeWithYield as _summarizeWithYield };
+export declare function _preflightCacheSizeForTest(): number;
